@@ -1,46 +1,48 @@
 # wizTree MCP
+
+<p align="center">
+  <strong>简体中文</strong> | <a href="README.en.md">English</a>
+</p>
+
 <p align="center">
 <img width="50%" alt="Immagine Codex 22 ago 2026, 11_20_52" src="https://github.com/user-attachments/assets/41ac94ed-4db3-4fff-a39b-894fe73800bd" />
 </p>
 
+## 工作原理
 
+wizTreeMCP 是一个基于 Python 的 **MCP** 服务，让大模型直接驱动 [WizTree](https://antibody-software.com/wiztree) 进行磁盘空间分析。
+接入 Claude Code、Cursor 或 DeepSeek Harness 后，你可以直接用自然语言提问：
+*“C 盘是什么占了空间？”*、*“找出 Downloads 里大于 1 GB 的文件”*、
+*“这个目录里视频占了多少？”*、*“有哪些可以清理的 Python / npm / Docker 缓存？”*
 
-## How it works
-wizTreeMCP is a Python **MCP** server that drives [WizTree](https://antibody-software.com/wiztree) from an LLM.
-You can connect it to Claude Code, Cursor, or DeepSeek Harness and you can ask in natural language
-*"what's taking up space on drive C:?"*, *"find all files over 1 GB in Downloads"*,
-*"how much space do videos take in this folder?"*, *"are there any python orphan dependencies that I can cleanup?"*.
+**非常适合用于清理 WSL、Python、Docker、npm 等闲置缓存；配合本地模型使用隐私性更佳。**
 
-**I find it very useful for wsl, python, docker, npm unused cache files cleanup. Use local models for better privacy**
-
-Modular architecture backed by [`wiztree_core/`](wiztree_core/) with [`wiztree_mcp.py`](wiztree_mcp.py) kept as the compatibility facade and entry point. Works on **Windows** only, because WizTree is a Windows application.
+项目采用模块化架构，核心实现位于 [`wiztree_core/`](wiztree_core/)，[`wiztree_mcp.py`](wiztree_mcp.py) 作为兼容门面与启动入口。由于 WizTree 仅支持 Windows，本服务仅在 **Windows** 上运行。
 
 <img width="100%" alt="Immagine Codex 22 ago 2026, 12_10_34" src="https://github.com/user-attachments/assets/bbd35d4e-aae7-4d5d-a6b5-95a94874e674" />
 
-WizTree has no API: it has a command line that exports a CSV of everything it has scanned.
-The server uses that.
+WizTree 没有编程 API，但它提供了命令行导出 CSV 的能力。本服务正基于此工作：
 
 ```
-LLM (MCP client) --stdio--> wiztree_mcp.py --CLI--> WizTree64.exe
-                                  |                      |
-                                  |<----- CSV snapshot ---
-                                  |
-                        streaming queries on the CSV
+LLM (MCP 客户端) --stdio--> wiztree_mcp.py --CLI--> WizTree64.exe
+                                   |                      |
+                                   |<-- CSV + 文件类型表 --+
+                                   |
+                  快路径流式解析 CSV  <--+
+                  + 后台 SQLite (.db) --+ (默认 >= 25,000 行自动异步建索引)
 ```
 
-A scan runs **once** and is saved as a CSV *snapshot* in the cache (together with WizTree's native `/exportfiletypes` summary CSV). Large snapshots (>= 25,000 rows by default) automatically build a local SQLite index (`.db`) in a background daemon thread right after scan/import, so `wiztree_scan` returns immediately while queries fall back to fast-path CSV streaming until the index is ready and then drop to milliseconds.
+一次扫描只运行**一遍**，结果保存为本地 CSV *快照*（同时通过 `/exportfiletypes` 附带导出原生文件类型汇总表）。对于大快照（默认 `>= 25,000` 行），扫描或导入完成后会立即在**后台守护线程**中异步构建 SQLite 索引（`.db`）：`wiztree_scan` 无需等待建索引即可立刻返回，索引构建期间的查询自动走快路径流式解析，就绪后查询耗时降至毫秒级。
 
-WizTree is auto-discovered via `WIZTREE_EXE` / `WIZTREE_DIR`, portable directories, standard `Program Files` paths, Windows Registry (`Uninstall` keys, `WizTreeMFT` association, `App Paths`), `PATH`, Scoop/Chocolatey/WinGet, or an already running WizTree GUI process.
+服务端会自动发现 `WizTree64.exe`：依次检查 `WIZTREE_EXE` / `WIZTREE_DIR`、便携版目录、标准 `Program Files` 路径、Windows 注册表（`Uninstall`、`WizTreeMFT` 文件关联、`App Paths`）、`PATH`、Scoop/Chocolatey/WinGet，以及当前已打开的 WizTree GUI 进程。
 
-Snapshots are reused automatically: if you scanned `C:\` and then ask
-something about `C:\Users\me\Downloads`, the server reuses the existing snapshot instead of
-doing the work again.
+快照会自动复用：如果已经扫描了 `C:\`，随后再询问 `C:\Users\me\Downloads`，服务端会直接复用已有快照，无需重复扫盘。
 
 ---
 
-## Installation
+## 安装
 
-Requires Python 3.10+.
+需要 Python 3.10+。
 
 ```bash
 cd wiztree-mcp
@@ -48,54 +50,46 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-The virtual environment has already been created in `.venv`: if that is enough for you, you are set.
-
-The server finds `WizTree64.exe` on its own if the `wiztree-mcp` folder sits inside the
-WizTree portable folder, or if WizTree is installed in `Program Files`. Otherwise point it
-with the `WIZTREE_EXE` environment variable.
+只要本机已安装 WizTree（无论是否在 C 盘）或位于便携目录中，服务都会自动发现 `WizTree64.exe`；若未检测到，可通过 `WIZTREE_EXE` 或 `WIZTREE_DIR` 环境变量手动指定。
 
 ---
 
-## Connecting to Claude Code
+## 接入 Claude Code
 
-One command, no JSON editing — it handles the merge:
+一条命令即可完成合并注册，无需手动改 JSON：
 
 ```bash
 claude mcp add wiztree --scope user -- "C:\path\to\wiztree-mcp\.venv\Scripts\python.exe" "C:\path\to\wiztree-mcp\wiztree_mcp.py"
 ```
 
-`--scope` controls where the registration is stored:
+`--scope` 决定配置保存位置：
 
-| Scope | Where it applies | When to use it |
+| Scope | 生效范围 | 适用场景 |
 | --- | --- | --- |
-| `user` | all folders | what you want almost always |
-| `project` | writes a `.mcp.json` in the current folder | to share with people working on the same repo |
-| `local` (default) | only you, only in this folder | quick experiments |
+| `user` | 所有目录 | 绝大多数情况推荐 |
+| `project` | 在当前目录写入 `.mcp.json` | 团队共享配置 |
+| `local`（默认） | 仅自己、仅当前目录 | 临时测试 |
 
-Verify:
+验证：
 
 ```bash
 claude mcp list
 ```
 
-Then **exit and restart `claude`**: MCP servers connect at session startup, never hot.
-Inside the session the tools are named `mcp__wiztree__wiztree_scan` and the like, but you do not
-need to name them: just ask *"what's using space on D:"*.
+完成后**退出并重启 `claude`**：MCP 服务仅在会话启动时连接，不支持热加载。
+会话内工具名类似 `mcp__wiztree__wiztree_scan`，无需手动输入工具名，直接问 *“D 盘是什么占了空间？”* 即可。
 
-If you prefer project scope without the CLI, you can also write a `.mcp.json` by hand in the
-folder from which you launch `claude`, with the same structure shown below for
-Cursor. On the first session Claude Code asks you to approve it, because a project
-`.mcp.json` is not trusted automatically.
+如果不想用 CLI 而是想手写项目级 `.mcp.json`，结构与下方 Cursor 示例完全一致；首次打开会话时 Claude Code 会要求确认信任该配置。
 
 ---
 
-## Connecting to Cursor
+## 接入 Cursor
+
 <p align="center">
 <img width="70%" alt="Gemini_Generated_Image_pzvhkrpzvhkrpzvh" src="https://github.com/user-attachments/assets/5b121bf7-047e-4dcd-a667-e50dd209ed08" />
 </p>
-Open Cursor MCP settings (`Settings → MCP → Add new MCP server`) or create
-`%USERPROFILE%\.cursor\mcp.json` manually for a global setup, or `.cursor\mcp.json` inside a
-project to configure it only there:
+
+打开 Cursor MCP 设置（`Settings → MCP → Add new MCP server`），或手动编辑 `%USERPROFILE%\.cursor\mcp.json`（全局）/ 项目内的 `.cursor\mcp.json`：
 
 ```json
 {
@@ -111,39 +105,33 @@ project to configure it only there:
 }
 ```
 
-Point to `.venv\Scripts\python.exe`, not system `python`: that way you do not need to activate
-the environment and Cursor always finds the dependencies.
+请务必指向 `.venv\Scripts\python.exe` 而非系统 `python`，这样无需激活虚拟环境也能找到全部依赖。
 
-The file [`cursor-mcp.json`](cursor-mcp.json) already contains the snippet with the correct
-absolute paths for this installation: open it and copy it.
+[`cursor-mcp.json`](cursor-mcp.json) 提供了可参考的模板片段（复制后请替换为你的实际路径）。
 
-Or let the script do it — it keeps other servers already configured and makes a backup:
+也可以直接运行安装脚本——它会自动探测 WizTree 路径、保留已有其他 MCP 服务并自动备份：
 
 ```bash
 .venv\Scripts\python.exe install_mcp.py
 ```
 
-Restart Cursor: in the MCP list you should see `wiztree` with 18 tools. **Agent** mode is required;
-MCP tools are not called in Ask mode.
+重启 Cursor 后，在 MCP 列表中应能看到包含 18 个工具的 `wiztree`。注意必须使用 **Agent** 模式，Ask 模式不会调用 MCP 工具。
 
 ---
 
-## Connecting to DeepSeek Harness
+## 接入 DeepSeek Harness
 
-Here the JSON used by the other two clients **does not** apply, so copying the Cursor config
-and changing paths will not work. DeepSeek Harness (`dsh`) has no `mcpServers` key: it mounts each
-MCP server as a **plugin instance** of `@deepseek-ai/dsh-mcp-client` in a YAML file.
-One plugin instance = one MCP server.
+DeepSeek Harness（`dsh`）不使用 `mcpServers` JSON 结构，而是在 YAML（`cordis.patch.yml`）中以 `@deepseek-ai/dsh-mcp-client` **插件实例**的方式挂载每个 MCP 服务。
 
 | | Claude Code / Cursor | DeepSeek Harness |
 | --- | --- | --- |
-| format | JSON | YAML |
-| file | `mcp.json` / `.mcp.json` | `cordis.patch.yml` |
-| structure | `mcpServers` object | **list** of plugins at the top level |
-| one server | one entry in the object | one entry with `name: '@deepseek-ai/dsh-mcp-client'` |
-| transport | implicit | explicit `transport: stdio` |
+| 格式 | JSON | YAML |
+| 文件 | `mcp.json` / `.mcp.json` | `cordis.patch.yml` |
+| 结构 | `mcpServers` 对象 | 顶层插件**列表** |
+| 单个服务 | 对象中的一个键 | `name: '@deepseek-ai/dsh-mcp-client'` 条目 |
+| 传输协议 | 隐式 | 显式声明 `transport: stdio` |
 
-The entry to add to the list:
+要添加到列表中的配置如下：
 
 ```yaml
 - id: mcp-wiztree
@@ -156,153 +144,119 @@ The entry to add to the list:
       - C:\path\to\wiztree-mcp\wiztree_mcp.py
     env:
       WIZTREE_EXE: C:\path\to\WizTree64.exe
+      WIZTREE_MCP_CACHE: D:\Cache\wiztree-mcp
+      PYTHONUTF8: '1'
     toolCallTimeoutMs: 900000
 ```
 
-The file [`dsh-cordis-patch.yml`](dsh-cordis-patch.yml) already has the absolute paths ready.
+[`dsh-cordis-patch.yml`](dsh-cordis-patch.yml) 提供了配置模板（复制后请替换为实际路径）。你也可以直接在 DeepSeek Harness 图形界面表单里填写命令、参数和环境变量 JSON（如果 C 盘较紧，强烈建议把 `WIZTREE_MCP_CACHE` 指向 D 盘并加上 `PYTHONUTF8: "1"`）。
 
-Where to put it: in the profile's `cordis.patch.yml`, or in the harness home one
-(`$DSH_HOME`, default `~/.dsh`). Layers stack in this order — profile bundle,
-profile `cordis.patch.yml`, harness home `cordis.patch.yml`, and finally overlays passed with
-`--patch`. Check the effective result with `dsh --dump-config`.
+配置文件放置于 profile 的 `cordis.patch.yml` 或主目录（`$DSH_HOME`，默认 `~/.dsh`），可用 `dsh --dump-config` 检查最终生效配置。
 
-Three things that matter here:
+三个关键注意事项：
 
-- **`toolCallTimeoutMs: 900000`.** The default is 60000 ms, one minute. Scanning a full drive
-  without administrator privileges takes much longer and the call would be
-  cut off halfway. The other clients do not have such a tight limit.
-- **Windows paths without double quotes.** In YAML, double quotes interpret escape sequences, so
-  `"C:\Users\..."` fails to parse on `\U`. Without quotes, or with
-  single quotes, backslashes stay literal.
-- **Tool names** become `mcp__wiztree__wiztree_scan` and so on, the same convention
-  as Claude Code.
+- **`toolCallTimeoutMs: 900000`。** 默认超时仅 60000 ms（1 分钟），非提权扫全盘或大文件全量查重容易被中途掐断。
+- **YAML 中的 Windows 路径不要用双引号。** 双引号会解释转义字符（如 `\U` 报错）；不加引号或使用单引号可保持反斜杠字面量。
+- **工具名格式**为 `mcp__wiztree__wiztree_scan` 等，与 Claude Code 一致。
 
-DeepSeek Harness is in developer preview, so this format may change between releases:
-if something does not match, compare with the
-[official MCP documentation](https://deepseekdocs.com/en/docs/features/mcp).
+DeepSeek Harness 仍处于开发者预览阶段，如格式有变动请参考 [官方 MCP 文档](https://deepseekdocs.com/en/docs/features/mcp)。
 
 ---
 
-## Tools
+## 工具列表（共 18 个）
 
-| Tool | Purpose |
+| 工具 | 说明 |
 | --- | --- |
-| `wiztree_info` | Which executable is used, version, elevation status, compat flags, SQLite threshold, cache location. Call this first when something goes wrong. |
-| `wiztree_list_drives` | List of drives with capacity, used space, and free space (protected against modal dialogs and hung network shares). |
-| `wiztree_scan` | Scan a drive, folder, or `.mft`/`.csv` file and create the snapshot (with native `/exportfiletypes` summary). Single-pass summary; supports `all_dates`, `all_sizes`, `mft_rec_no`, `filter_full_path`, `max_depth`. |
-| `wiztree_top_files` | Largest or oldest files (`older_than_days`, `sort_by`: `size`, `allocated`, `modified`, `accessed`, `created`). |
-| `wiztree_top_folders` | Largest, highest-file-count, or empty folders (`sort_by`: `size`, `allocated`, `own_size`, `files`, `folders`, `empty_only`). |
-| `wiztree_folder_breakdown` | What is *inside* a folder, one level at a time, with accurate allocated/logical percentage. |
-| `wiztree_file_types` | Space aggregated by extension (instant with Windows type descriptions via `/exportfiletypes` on whole snapshots). |
-| `wiztree_search` | Search by glob (`*.iso`), plain word (substring match on name or full path), or regex. |
-| `wiztree_duplicates` | Parallel duplicate finder with NTFS hardlink deduplication. Files `<= 128 KB` are hashed completely; larger files sample head/middle/tail 64 KB windows (or whole file with `verify="full"`). |
-| `wiztree_treemap` | Generates WizTree's PNG treemap with explicit CLI flags; reuses unfiltered matching snapshots without UAC. |
-| `wiztree_export_csv` | Raw CSV export with full WizTree 4.35 CLI options including `/exportfiletypes`, `/sortbyfiletypes`, `/exportdrivecapacity`. |
-| `wiztree_dump_mft` | Dump an NTFS drive's raw Master File Table (`.mft`) via `/dumpmftfile` once (elevated), then query/scan/treemap offline without repeated UAC prompts. |
-| `wiztree_diff` | Compare two snapshots to find growing/shrinking folders and newly added/removed files. |
-| `wiztree_gui_state` | Reads open WizTree GUI windows: loaded target, selected drive, tabs, status bar. |
-| `wiztree_open_gui` | Opens the WizTree window (detached stdio, optional `admin=true`) and returns immediately. |
-| `wiztree_import_csv` | Registers a CSV exported from the GUI as a snapshot (never modified or deleted). |
-| `wiztree_list_scans` | Cached snapshots with admin, index, filetypes, and filter flags. |
-| `wiztree_clear_cache` | Clears cached snapshots, sidecar `.db`/`.filetypes.csv` files, and cached treemap PNGs. |
+| `wiztree_info` | 查看正在使用的 WizTree 路径、版本、提权状态、兼容层标记、SQLite 阈值、后台索引任务数及缓存目录。排障时优先调用。 |
+| `wiztree_list_drives` | 列出 Windows 逻辑驱动器容量、已用与可用空间（已防空光驱弹窗和离线网络盘卡死）。 |
+| `wiztree_scan` | 扫描驱动器、文件夹或 `.mft`/`.csv` 文件并缓存快照（同次扫描附带导出原生 `/exportfiletypes` 汇总表）。支持单遍摘要及 `all_dates`、`all_sizes`、`mft_rec_no`、`filter_full_path`、`max_depth`。 |
+| `wiztree_top_files` | 列出最大或最老的文件（支持 `older_than_days` 与 `sort_by`: `size` / `allocated` / `modified` / `accessed` / `created`）。 |
+| `wiztree_top_folders` | 列出最大、文件最多或空目录（支持 `sort_by`: `size` / `allocated` / `own_size` / `files` / `folders`、`empty_only`）。 |
+| `wiztree_folder_breakdown` | 按层级查看单个目录的直接子项（子目录和文件混排），准确按逻辑/分配大小排序并计算占比。 |
+| `wiztree_file_types` | 按扩展名统计占用（全快照直接读取原生 `/exportfiletypes` 汇总表，含 Windows 文件类型描述，毫秒级返回）。 |
+| `wiztree_search` | 按通配符（`*.iso`）、裸词（名称或完整路径子串匹配）或正则表达式搜索。 |
+| `wiztree_duplicates` | 并发重复文件检测，自动按 `(st_dev, st_ino)` 剔除 NTFS 硬链接别名。`<= 128 KB` 文件全量哈希，更大文件采样头/中/尾各 64 KB（`verify="full"` 时全文件校验）。 |
+| `wiztree_treemap` | 渲染 WizTree PNG 树状图，显式传递 CLI 开关；未过滤的匹配快照可直接免 UAC 复用绘制。 |
+| `wiztree_export_csv` | 原始 CSV 导出，完整开放 WizTree 4.35 CLI 参数（含 `/exportfiletypes`、`/sortbyfiletypes`、`/exportdrivecapacity`）。 |
+| `wiztree_dump_mft` | 提权调用 `/dumpmftfile` 将 NTFS 卷的原始 MFT 转储为 `.mft` 文件，后续可通过 `wiztree_scan` / `wiztree_treemap` / `wiztree_export_csv` 永久免 UAC 离线分析。 |
+| `wiztree_diff` | 对比两次快照，列出增长/缩小的目录及新增/删除的文件。 |
+| `wiztree_gui_state` | 读取当前打开的 WizTree 窗口状态：已加载目标、盘符下拉框、标签页与状态栏。 |
+| `wiztree_open_gui` | 打开 WizTree 图形界面（分离 stdio 管道，支持可选 `admin=true`）并立即返回。 |
+| `wiztree_import_csv` | 将 GUI 导出的 CSV 注册为可查询快照（不会修改或删除原文件）。 |
+| `wiztree_list_scans` | 查看已缓存快照，含提权标记、索引状态（`yes`/`building...`/`no`）、文件类型表及过滤状态。 |
+| `wiztree_clear_cache` | 清理快照、安全取消进行中的后台索引、删除侧车 `.db`/`.filetypes.csv` 及缓存的 Treemap PNG（永不删除用户导入的 CSV）。 |
 
-All query tools accept `path`, `refresh`, `max_age_minutes`, `admin`, `filter`,
-`filter_exclude`, `timeout_seconds` and scan on their own if they do not find a valid snapshot:
-the LLM can go straight to `wiztree_top_files` without calling `wiztree_scan` first.
+所有查询类工具都接受 `path`、`refresh`、`max_age_minutes`、`admin`、`filter`、`filter_exclude`、`timeout_seconds`，没有可用快照时会自动触发扫描，无需每次先调 `wiztree_scan`。
 
 ---
 
-## Using the GUI and the AI together
+## 与 WizTree GUI 协同使用
 
-You can keep the WizTree window open, click around, and ask questions
-from chat at the same time. It works, but it is worth knowing how far it goes.
+你可以一边开着 WizTree 窗口浏览，一边在对话里向 AI 提问。
 
-WizTree draws the file list in a `TVirtualDrawTree`: an *owner-drawn* control where
-rows do not exist as text but are painted on the fly. From outside the process they are
-pixels, not data. **The results you see on screen are not readable.**
-
-What the window does expose through normal Win32 messages is **where it is pointing**, and that
-is enough:
+WizTree 使用 `TVirtualDrawTree` 自绘控件展示文件列表：从进程外部看只是像素而非文本，因此**无法直接读取屏幕上的结果行**。但窗口通过常规 Win32 消息暴露了**当前指向的目标路径**：
 
 ```
 1. WizTree window (pid 58140)
    Title           : [C:\Users\...\wiztree mcp test]  - WizTree
    Loaded target   : C:\Users\...\wiztree mcp test
-   Drive selector  : <Select folder...>
-   Available       : [C:] OS , [D:] Local Disk , <Select folder...>, ...
-   Tabs            : File View, Tree View
+   Drive selector  : <选择文件夹...>
+   Available       : [C:] 系统 , [D:] 存储 , <选择文件夹...>, ...
+   Tabs            : 文件查看, 树查看
 ```
 
-So the flow is: you click `[D:]` in the GUI → ask *"what's using space here?"* →
-`wiztree_gui_state` reads that the window points to `D:` → the other tools answer about `D:`.
-You do not need to type any path.
+使用流程：在 GUI 中点选 `[D:]` → 在对话里问 *“这里是什么占了空间？”* → `wiztree_gui_state` 读取当前窗口目标 `D:` → 后续工具直接分析 `D:`，无需手输路径。
 
-Two ways to share data with the window open:
+两种与 GUI 共享数据的方式：
+- **自动重新扫描（零操作）**：服务端自动对 GUI 当前目标执行扫描。
+- **CSV 交接（瞬间完成）**：在 GUI 中执行 `文件 > 导出`，再调用 `wiztree_import_csv`，无需重扫且可继承管理员 MFT 扫描结果。
 
-- **Re-scan (zero friction).** The server scans on its own the target it reads from the
-  GUI. It costs the time of one scan.
-- **CSV handoff (instant).** In the GUI do `File > Export`, then `wiztree_import_csv`.
-  No re-scan, and if the GUI was running as administrator you carry over the MFT
-  scan. This is the fastest way to work on a full drive.
-
-Both approaches coexist: a command-line export was verified to run in half a second
-while a WizTree window is open, without disturbing it — the global mutex does not block
-concurrent instances.
-
-Note: `WizTree64.exe path.csv` loads the CSV only in headless mode (with `/export` or
-`/treemapimagefile`). Launched without switches it does **not** open the GUI on that CSV; it falls
-back to a default drive. In the GUI the CSV is opened from the drive dropdown, `<CSV File>` entry.
+注意：`WizTree64.exe path.csv` 仅在无头模式（带 `/export` 或 `/treemapimagefile`）下加载 CSV；不带参数直接打开不会在 GUI 中加载该 CSV，需在界面下拉框选择 `<CSV 文件>`。
 
 ---
 
-## Fast scans: `admin`
+## 快速扫描：`admin` 与离线 `.mft`
 
-On NTFS volumes WizTree reads the **MFT** directly, which is why it scans a full drive
-in seconds. But reading the MFT requires administrator privileges.
+在 NTFS 卷上，WizTree 可直接读取 **MFT**，因此全盘扫描只需数秒，但需要管理员权限：
 
-- **Non-elevated** process (the normal case with Cursor): WizTree falls back to a recursive
-  folder scan. On `C:\` it can take several minutes; on a single folder
-  it is still fast (~500k files in 5 seconds).
-- `admin: true`: the server starts WizTree elevated and waits for that process to finish
-  before reading the export. This triggers the **Windows UAC prompt**, which must be
-  accepted manually. The scan timeout starts after consent; cancelling consent returns
-  a tool error. Only WizTree is elevated, not the MCP server.
+- **非提权进程**：回退为递归目录遍历。全盘扫描 `C:\` 可能需要几分钟，单个目录通常依然很快（约 50 万文件 5 秒内）。
+- **`admin: true`**：服务端以管理员权限启动 WizTree 并等待真实进程结束；若 MCP 客户端本身未提权，会触发 **Windows UAC 确认框**（取消会返回可读错误）。
+- **离线 `.mft` 工作流**：执行一次 `wiztree_dump_mft(path="C:")` 保存 `.mft` 文件，之后即可将其传给 `wiztree_scan`、`wiztree_treemap` 或 `wiztree_export_csv` 反复离线分析，不再弹 UAC。
 
-If you need this often, launch Cursor as administrator: the server inherits elevation and
-all scans become immediate with no further prompts. `wiztree_info` tells you which
-situation you are in.
+如果经常扫描全盘，可以直接以管理员身份启动 MCP 客户端，服务端会继承提权，所有全盘扫描均可无弹窗秒级完成。调用 `wiztree_info` 可确认当前是否已提权。
 
 ---
 
-## Environment variables
+## 环境变量
 
-| Variable | Default | Description |
+| 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `WIZTREE_EXE` | auto-discovery | Full path to `WizTree64.exe`. |
-| `WIZTREE_DIR` | — | Folder containing the executable, alternative to `WIZTREE_EXE`. |
-| `WIZTREE_MCP_CACHE` | `%LOCALAPPDATA%\wiztree-mcp` | Where CSV snapshots and treemaps are stored. |
-| `WIZTREE_MCP_MAX_SCANS` | `12` | How many snapshots to keep before deleting the oldest. |
-| `WIZTREE_MCP_MAX_TREEMAPS` | `20` | How many cached `treemap-*.png` files to retain. |
-| `WIZTREE_MCP_SQLITE_THRESHOLD` | `25000` | Row count threshold for lazily building a SQLite query index. |
+| `WIZTREE_EXE` | 自动发现 | `WizTree64.exe` 完整路径。 |
+| `WIZTREE_DIR` | — | 包含可执行文件的目录，`WIZTREE_EXE` 的替代项。 |
+| `WIZTREE_MCP_CACHE` | `%LOCALAPPDATA%\wiztree-mcp` | CSV 快照、SQLite 索引和 Treemap PNG 存放目录（C 盘紧张时建议改到其他盘）。 |
+| `WIZTREE_MCP_MAX_SCANS` | `12` | 最多保留的快照数量，超出后自动淘汰最旧的。 |
+| `WIZTREE_MCP_MAX_TREEMAPS` | `20` | 最多保留的缓存 `treemap-*.png` 数量。 |
+| `WIZTREE_MCP_SQLITE_THRESHOLD` | `25000` | 触发后台守护线程异步构建 SQLite 索引的行数阈值。 |
 
 ---
 
-## Tests
+## 测试
 
-Windows-only launch regression tests (no UAC prompt or real scan):
+启动回归与离线单元测试（无 UAC 弹窗、无需真实扫盘）：
 
 ```bash
 .venv\Scripts\python.exe -m unittest test_launch.py test_unit.py -v
 ```
 
+端到端 stdio 冒烟测试：
+
 ```bash
 .venv\Scripts\python.exe test_smoke.py
 ```
 
-Starts the server over stdio exactly as Cursor does, auto-discovers WizTree, creates a test tree
-(with spaces and commas in names), and exercises the full tool suite end-to-end.
+会像 MCP 客户端一样通过 stdio 拉起服务、自动发现 WizTree、生成含空格与逗号的测试目录，并逐一验证全部 18 个工具。
 
-To try it on real data:
+使用真实目录测试：
 
 ```bash
 .venv\Scripts\python.exe test_manual.py "C:\Users\me\AppData\Local"
@@ -310,41 +264,25 @@ To try it on real data:
 
 ---
 
-## Implementation details that may save you time
+## 实现细节与实战踩坑
 
-Things discovered in the field while working with the WizTree 4.32 CLI, not documented anywhere:
+适配 WizTree 4.32–4.35 CLI 过程中验证出的关键细节：
 
-- **CSV headers are localized.** In Italian the first column is called
-  `Nome file`, not `File Name`. The first 7 columns are always in the same order, while
-  optional ones (`DRIVECAPACITY`, `CREATEDDATE`, `MFTRECNO`, …) keep a stable ASCII
-  name. The parser relies on position for the first columns and on name for the others.
-- **No quotes inside arguments.** Passing `/export="C:\out.csv"` from `subprocess`
-  makes WizTree open an invisible modal error window and the process hangs
-  forever. Values must be passed bare (`/export=C:\out.csv`) and let Python do the quoting for
-  `CreateProcess`.
-- **Files without an extension are exported with a trailing dot**: `payload` becomes
-  `payload.`. Windows does not allow trailing dots in names, so the parser removes it.
-- **WizTree can re-read its own CSVs.** Passing an exported `.csv` as the scan path
-  works: that is how treemaps are drawn from a snapshot without
-  touching the disk again.
-- **Nonexistent path = exit code 0 and no file.** There is no error code to
-  check: you must verify that the output file was created.
-- **There is a global mutex** (`WizTreeMutex`): invocations are serialized with a lock.
-- **The duplicate finder exists only in the GUI.** The binary contains `Duplicate Files:`,
-  `Duplicates only`, the `DUPSIZE`/`DUPCOUNT` columns, and the INI key `dupmethod`, but no
-  command-line switch reaches them. `wiztree_duplicates` therefore does not call WizTree:
-  it groups by size from the snapshot and reads from disk only files that share
-  a size with someone else.
-- `/exportlimit=N` truncates the export to N rows *in traversal order*, not a global
-  top-N. That is why ranking is done here, in streaming over the CSV, and not by WizTree.
-- `/sortby` values: `0` file name, `1` size desc, `2` allocated desc, `3` modification date desc.
-- **AppCompat `RUNASADMIN` compat layer**: if Windows sets `~ RUNASADMIN` on `WizTree64.exe`, non-admin `CreateProcess` raises `WinError 740`. The server automatically retries non-admin launches with `__COMPAT_LAYER=RunAsInvoker`.
-- **Non-admin `MFTRECNO` values are synthetic**: hardlink deduplication in `wiztree_duplicates` uses `os.stat` `(st_dev, st_ino)` rather than trusting `MFTRECNO` on non-elevated scans.
-- **Filter syntax**: WizTree's `/filter` accepts wildcards, `|` (OR), space (AND), and size filters like `>100m` or `a>100m` (allocated).
+- **CSV 表头会本地化。** 中文下第一列为 `文件名称`，意大利语为 `Nome file`。前 7 列顺序固定，扩展列（`DRIVECAPACITY`、`CREATEDDATE`、`MFTRECNO` 等）保持稳定的大写 ASCII 列名。解析器对前 7 列按位置、扩展列按名称取值。
+- **参数值内不能自带引号。** 通过 `subprocess` 传入 `/export="C:\out.csv"` 会导致 WizTree 弹出不可见的模态错误框并永久挂起；必须传裸值 `/export=C:\out.csv`，交由 Python 为 `CreateProcess` 处理引号。
+- **无扩展名文件的尾部圆点。** WizTree 4.32 会把 `payload` 导出为 `payload.`，而 WizTree 4.35 不再附加尾部圆点；解析器已同时兼容两种版本。
+- **WizTree 可直接重读自身导出的 CSV 与 MFT。** 将 `.csv` 或 `.mft` 作为目标传入即可直接渲染 Treemap 或离线再次导出，无需重扫磁盘或再次提权。
+- **路径不存在时退出码仍为 0 且无输出文件。** 不能只看退出码，必须校验超时、退出码及输出文件是否存在。
+- **全局互斥锁（`WizTreeMutex`）。** CLI 调用通过锁串行化执行。
+- **重复文件查找仅存在于 GUI。** 没有 CLI 开关可调用 WizTree 内置查重，因此 `wiztree_duplicates` 基于快照按大小分组，通过 `os.stat` `(st_dev, st_ino)` 跳过硬链接，并多线程并发哈希同大小候选文件。
+- **`/exportlimit=N`** 仅按遍历顺序截断前 N 行而非全局 Top-N，因此排序由本服务端通过有界堆或 SQLite 索引完成。
+- **`/sortby` 取值：** `0` 文件名、`1` 大小降序、`2` 分配大小降序、`3` 修改时间降序。
+- **AppCompat `RUNASADMIN` 兼容层。** 若 Windows 在 `AppCompatFlags\Layers` 中给 `WizTree64.exe` 标记了 `RUNASADMIN`，非提权启动会报 `WinError 740`。服务会自动携带 `__COMPAT_LAYER=RunAsInvoker` 重试非提权调用。
+- **非提权模式下的 `MFTRECNO` 是合成序号。** 因此硬链接去重严格依赖 `os.stat` `(st_dev, st_ino)`。
+- **`/filter` 高级语法。** 支持通配符、`|`（或）、空格（与）以及大小过滤（如 `>100m` 或按分配大小 `a>100m`）。
 
 ---
 
-## License
+## 致谢与许可证
 
-MIT. WizTree is software by [Antibody Software](https://antibody-software.com/wiztree),
-distributed under its own license: this project only invokes its command line.
+MIT 许可证。原项目由 [AlessandroBonomo28/wiztree-mcp](https://github.com/AlessandroBonomo28/wiztree-mcp) 创建。WizTree 是 [Antibody Software](https://antibody-software.com/wiztree) 的软件，遵循其自有许可协议；本项目仅调用其命令行接口。
