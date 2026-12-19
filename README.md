@@ -13,8 +13,7 @@ You can connect it to Claude Code, Cursor, or DeepSeek Harness and you can ask i
 
 **I find it very useful for wsl, python, docker, npm unused cache files cleanup. Use local models for better privacy**
 
-Single file: [`wiztree_mcp.py`](wiztree_mcp.py). Works on **Windows** only, because
-WizTree is a Windows application.
+Modular architecture backed by [`wiztree_core/`](wiztree_core/) with [`wiztree_mcp.py`](wiztree_mcp.py) kept as the compatibility facade and entry point. Works on **Windows** only, because WizTree is a Windows application.
 
 <img width="100%" alt="Immagine Codex 22 ago 2026, 12_10_34" src="https://github.com/user-attachments/assets/bbd35d4e-aae7-4d5d-a6b5-95a94874e674" />
 
@@ -29,10 +28,9 @@ LLM (MCP client) --stdio--> wiztree_mcp.py --CLI--> WizTree64.exe
                         streaming queries on the CSV
 ```
 
-A scan runs **once** and is saved as a CSV *snapshot* in the cache.
-All follow-up questions are answered by reading that CSV in streaming: no
-re-scan of the disk, no loading the entire drive into memory. A snapshot of
-half a million files takes ~50 MB and answers a query in about a second.
+A scan runs **once** and is saved as a CSV *snapshot* in the cache (together with WizTree's native `/exportfiletypes` summary CSV). Large snapshots (>= 25,000 rows by default) automatically build a local SQLite index (`.db`) in a background daemon thread right after scan/import, so `wiztree_scan` returns immediately while queries fall back to fast-path CSV streaming until the index is ready and then drop to milliseconds.
+
+WizTree is auto-discovered via `WIZTREE_EXE` / `WIZTREE_DIR`, portable directories, standard `Program Files` paths, Windows Registry (`Uninstall` keys, `WizTreeMFT` association, `App Paths`), `PATH`, Scoop/Chocolatey/WinGet, or an already running WizTree GUI process.
 
 Snapshots are reused automatically: if you scanned `C:\` and then ask
 something about `C:\Users\me\Downloads`, the server reuses the existing snapshot instead of
@@ -125,7 +123,7 @@ Or let the script do it — it keeps other servers already configured and makes 
 .venv\Scripts\python.exe install_mcp.py
 ```
 
-Restart Cursor: in the MCP list you should see `wiztree` with 16 tools. **Agent** mode is required;
+Restart Cursor: in the MCP list you should see `wiztree` with 18 tools. **Agent** mode is required;
 MCP tools are not called in Ask mode.
 
 ---
@@ -189,22 +187,24 @@ if something does not match, compare with the
 
 | Tool | Purpose |
 | --- | --- |
-| `wiztree_info` | Which executable is used, version, whether the process is elevated, cache location. Call this first when something goes wrong. |
-| `wiztree_list_drives` | List of drives with capacity, used space, and free space. |
-| `wiztree_scan` | Scan a drive or folder and create the snapshot. Returns totals, volume free space, and the largest top-level entries. |
-| `wiztree_top_files` | Largest files, with filters for subfolder, extension, and minimum size. |
-| `wiztree_top_folders` | Largest folders (recursive size), with `max_depth` to stay at a readable level. |
-| `wiztree_folder_breakdown` | What is *inside* a folder, one level at a time, with percentage of the total. The tool for stepping down level by level. |
-| `wiztree_file_types` | Space aggregated by extension. |
-| `wiztree_search` | Search by glob (`*.iso`), plain word (partial match), or regex, sorted by size. |
-| `wiztree_duplicates` | Duplicate files and recoverable space. Reads from disk **only** files that share a size: on `AppData\Local` it found 11 GB recoverable while reading 10 MB. |
-| `wiztree_treemap` | Generates WizTree's PNG treemap. If a snapshot of the same root already exists, it draws from that without re-reading the disk. With `return_image=true` it also returns it inline. |
-| `wiztree_export_csv` | Raw CSV export with all WizTree CLI options, wherever you want. |
-| `wiztree_gui_state` | Reads the WizTree window **you** are using: what it loaded, which drive is selected, which tab is active. Used to answer "this drive" / "here" without you typing the path. |
-| `wiztree_open_gui` | Opens the WizTree window on a path and returns immediately. To hand off a finding for you to inspect visually. |
-| `wiztree_import_csv` | Registers a CSV you exported from the GUI (`File > Export`) as a snapshot: no re-scan, and it inherits an administrator scan too. The file is never modified or deleted. |
-| `wiztree_list_scans` | Cached snapshots. |
-| `wiztree_clear_cache` | Clears the cache. |
+| `wiztree_info` | Which executable is used, version, elevation status, compat flags, SQLite threshold, cache location. Call this first when something goes wrong. |
+| `wiztree_list_drives` | List of drives with capacity, used space, and free space (protected against modal dialogs and hung network shares). |
+| `wiztree_scan` | Scan a drive, folder, or `.mft`/`.csv` file and create the snapshot (with native `/exportfiletypes` summary). Single-pass summary; supports `all_dates`, `all_sizes`, `mft_rec_no`, `filter_full_path`, `max_depth`. |
+| `wiztree_top_files` | Largest or oldest files (`older_than_days`, `sort_by`: `size`, `allocated`, `modified`, `accessed`, `created`). |
+| `wiztree_top_folders` | Largest, highest-file-count, or empty folders (`sort_by`: `size`, `allocated`, `own_size`, `files`, `folders`, `empty_only`). |
+| `wiztree_folder_breakdown` | What is *inside* a folder, one level at a time, with accurate allocated/logical percentage. |
+| `wiztree_file_types` | Space aggregated by extension (instant with Windows type descriptions via `/exportfiletypes` on whole snapshots). |
+| `wiztree_search` | Search by glob (`*.iso`), plain word (substring match on name or full path), or regex. |
+| `wiztree_duplicates` | Parallel duplicate finder with NTFS hardlink deduplication. Files `<= 128 KB` are hashed completely; larger files sample head/middle/tail 64 KB windows (or whole file with `verify="full"`). |
+| `wiztree_treemap` | Generates WizTree's PNG treemap with explicit CLI flags; reuses unfiltered matching snapshots without UAC. |
+| `wiztree_export_csv` | Raw CSV export with full WizTree 4.35 CLI options including `/exportfiletypes`, `/sortbyfiletypes`, `/exportdrivecapacity`. |
+| `wiztree_dump_mft` | Dump an NTFS drive's raw Master File Table (`.mft`) via `/dumpmftfile` once (elevated), then query/scan/treemap offline without repeated UAC prompts. |
+| `wiztree_diff` | Compare two snapshots to find growing/shrinking folders and newly added/removed files. |
+| `wiztree_gui_state` | Reads open WizTree GUI windows: loaded target, selected drive, tabs, status bar. |
+| `wiztree_open_gui` | Opens the WizTree window (detached stdio, optional `admin=true`) and returns immediately. |
+| `wiztree_import_csv` | Registers a CSV exported from the GUI as a snapshot (never modified or deleted). |
+| `wiztree_list_scans` | Cached snapshots with admin, index, filetypes, and filter flags. |
+| `wiztree_clear_cache` | Clears cached snapshots, sidecar `.db`/`.filetypes.csv` files, and cached treemap PNGs. |
 
 All query tools accept `path`, `refresh`, `max_age_minutes`, `admin`, `filter`,
 `filter_exclude`, `timeout_seconds` and scan on their own if they do not find a valid snapshot:
@@ -282,6 +282,8 @@ situation you are in.
 | `WIZTREE_DIR` | — | Folder containing the executable, alternative to `WIZTREE_EXE`. |
 | `WIZTREE_MCP_CACHE` | `%LOCALAPPDATA%\wiztree-mcp` | Where CSV snapshots and treemaps are stored. |
 | `WIZTREE_MCP_MAX_SCANS` | `12` | How many snapshots to keep before deleting the oldest. |
+| `WIZTREE_MCP_MAX_TREEMAPS` | `20` | How many cached `treemap-*.png` files to retain. |
+| `WIZTREE_MCP_SQLITE_THRESHOLD` | `25000` | Row count threshold for lazily building a SQLite query index. |
 
 ---
 
@@ -290,15 +292,15 @@ situation you are in.
 Windows-only launch regression tests (no UAC prompt or real scan):
 
 ```bash
-python -m unittest test_launch.py
+.venv\Scripts\python.exe -m unittest test_launch.py test_unit.py -v
 ```
 
 ```bash
 .venv\Scripts\python.exe test_smoke.py
 ```
 
-Starts the server over stdio exactly as Cursor does, creates a test tree (with spaces and
-commas in names) and exercises all 16 tools: 37 checks.
+Starts the server over stdio exactly as Cursor does, auto-discovers WizTree, creates a test tree
+(with spaces and commas in names), and exercises the full tool suite end-to-end.
 
 To try it on real data:
 
@@ -335,7 +337,10 @@ Things discovered in the field while working with the WizTree 4.32 CLI, not docu
   a size with someone else.
 - `/exportlimit=N` truncates the export to N rows *in traversal order*, not a global
   top-N. That is why ranking is done here, in streaming over the CSV, and not by WizTree.
-- `/sortby` values: `0` no order, `1` size, `2` allocated, `3` modification date.
+- `/sortby` values: `0` file name, `1` size desc, `2` allocated desc, `3` modification date desc.
+- **AppCompat `RUNASADMIN` compat layer**: if Windows sets `~ RUNASADMIN` on `WizTree64.exe`, non-admin `CreateProcess` raises `WinError 740`. The server automatically retries non-admin launches with `__COMPAT_LAYER=RunAsInvoker`.
+- **Non-admin `MFTRECNO` values are synthetic**: hardlink deduplication in `wiztree_duplicates` uses `os.stat` `(st_dev, st_ino)` rather than trusting `MFTRECNO` on non-elevated scans.
+- **Filter syntax**: WizTree's `/filter` accepts wildcards, `|` (OR), space (AND), and size filters like `>100m` or `a>100m` (allocated).
 
 ---
 

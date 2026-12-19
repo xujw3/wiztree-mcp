@@ -14,7 +14,6 @@ For Claude Code use its own CLI instead - it does the same merge for you:
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import sys
 import time
@@ -22,18 +21,22 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-ENTRY = {
-    "command": str(HERE / ".venv" / "Scripts" / "python.exe"),
-    "args": [str(HERE / "wiztree_mcp.py")],
-    "env": {"WIZTREE_EXE": str(HERE.parent / "WizTree64.exe")},
-}
-
 TARGETS = {
     "cursor": Path.home() / ".cursor" / "mcp.json",
 }
 
 
-def install(client: str) -> bool:
+def build_entry(wiztree_exe: str | None) -> dict:
+    entry: dict = {
+        "command": str(HERE / ".venv" / "Scripts" / "python.exe"),
+        "args": [str(HERE / "wiztree_mcp.py")],
+    }
+    if wiztree_exe:
+        entry["env"] = {"WIZTREE_EXE": wiztree_exe}
+    return entry
+
+
+def install(client: str, entry: dict) -> bool:
     config = TARGETS[client]
     print(f"\n=== {client}\n    {config}")
     if not config.parent.is_dir():
@@ -56,10 +59,9 @@ def install(client: str) -> bool:
     servers = data.setdefault("mcpServers", {})
     before = sorted(servers)
     action = "updated" if "wiztree" in servers else "added"
-    servers["wiztree"] = ENTRY
+    servers["wiztree"] = entry
     config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    # Read back, so we never leave a client with a config we have not re-parsed.
     check = json.loads(config.read_text(encoding="utf-8"))
     print(f"    servers before : {before or '(none)'}")
     print(f"    servers after  : {sorted(check['mcpServers'])}   (wiztree {action})")
@@ -75,18 +77,28 @@ def main() -> int:
         print(f"Unknown client(s): {', '.join(unknown)}. Choose from: {', '.join(TARGETS)}, both")
         return 2
 
+    sys.path.insert(0, str(HERE))
+    try:
+        from wiztree_core.cli import resolve_wiztree_exe
+
+        wiztree_exe: str | None = resolve_wiztree_exe()
+    except Exception:  # noqa: BLE001
+        wiztree_exe = None
+
+    entry = build_entry(wiztree_exe)
     for label, path in (
-        ("interpreter", Path(ENTRY["command"])),
-        ("server", Path(ENTRY["args"][0])),
-        ("WizTree", Path(ENTRY["env"]["WIZTREE_EXE"])),
+        ("interpreter", Path(entry["command"])),
+        ("server", Path(entry["args"][0])),
+        ("WizTree", Path(wiztree_exe) if wiztree_exe else None),
     ):
-        state = "OK" if path.is_file() else "MISSING"
-        print(f"{label:12}: {state}  {path}")
-        if state == "MISSING":
+        ok = path is not None and path.is_file()
+        state = "OK" if ok else "MISSING"
+        print(f"{label:12}: {state}  {path or '(not auto-discovered)'}")
+        if not ok:
             print("\nFix that first - the client would just fail to start the server.")
             return 1
 
-    touched = sum(install(client) for client in clients)
+    touched = sum(install(client, entry) for client in clients)
     print(
         f"\nDone ({touched} client(s) updated). Restart the client completely for it to take "
         "effect: MCP servers are connected when the client starts, never reloaded live."

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wiztree-mcp"
-version = "1.0.0"
+version = "2.0.0"
 description = "MCP server that drives the WizTree disk space analyser on Windows"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,4 +15,5 @@ dependencies = ["mcp>=2.0.0,<3"]
 wiztree-mcp = "wiztree_mcp:main"
 
 [tool.setuptools]
+packages = ["wiztree_core"]
 py-modules = ["wiztree_mcp"]

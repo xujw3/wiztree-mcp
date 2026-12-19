@@ -131,5 +131,69 @@ class ElevatedProcessTests(unittest.TestCase):
         self.kernel.CloseHandle.assert_called_once_with(self.handle)
 
 
+class CliEnhancementTests(unittest.TestCase):
+    def test_winerror_740_retries_with_run_as_invoker(self):
+        err = OSError("elevation required")
+        err.winerror = 740
+        proc = Mock(returncode=0)
+        with patch.object(w, "resolve_wiztree_exe", return_value="WizTree64.exe"), \
+                patch.object(w.subprocess, "Popen", side_effect=[err, proc]) as popen:
+            res = w.run_wiztree(["C:\\folder", "/export=out.csv", "/admin=0"], 20)
+            self.assertEqual(res.exit_code, 0)
+            self.assertEqual(popen.call_count, 2)
+            self.assertEqual(popen.call_args.kwargs["env"]["__COMPAT_LAYER"], "RunAsInvoker")
+
+    def test_persistent_winerror_740_raises_clear_message(self):
+        err = OSError("elevation required")
+        err.winerror = 740
+        with patch.object(w, "resolve_wiztree_exe", return_value="WizTree64.exe"), \
+                patch.object(w.subprocess, "Popen", side_effect=[err, err]):
+            with self.assertRaisesRegex(w.WizTreeError, "WinError 740"):
+                w.run_wiztree(["C:\\folder", "/export=out.csv", "/admin=0"], 20)
+
+    def test_build_treemap_args_emits_explicit_zero_flags(self):
+        args = w.build_treemap_args(
+            "C:\\", "out.png", 800, 600, False, False, False, False, "C:\\cfg"
+        )
+        self.assertIn("/treemapimagegray=0", args)
+        self.assertIn("/treemapimagefreespace=0", args)
+        self.assertIn("/treemapimageshowallocated=0", args)
+        self.assertIn("/admin=0", args)
+        self.assertIn("/configfolder=C:\\cfg", args)
+
+    def test_build_export_args_includes_filetypes_and_drive_capacity(self):
+        opts = w.ExportOptions(
+            drive_capacity=False,
+            filetypes_out="C:\\out.types.csv",
+            sort_by_filetypes=2,
+            slow_threads=2,
+        )
+        args = w.build_export_args("C:\\", "C:\\out.csv", opts, "C:\\cfg")
+        self.assertIn("/exportdrivecapacity=0", args)
+        self.assertIn("/exportfiletypes=C:\\out.types.csv", args)
+        self.assertIn("/sortbyfiletypes=2", args)
+        self.assertIn("/slowthreads=2", args)
+
+    def test_build_dumpmft_args_normalizes_drive_root(self):
+        args = w.build_dumpmft_args("D:\\", "D:\\dump.mft", admin=True, config_folder="C:\\cfg")
+        self.assertEqual(
+            args, ["D:", "/dumpmftfile=D:\\dump.mft", "/admin=1", "/configfolder=C:\\cfg"]
+        )
+
+    def test_launch_gui_detaches_stdio_pipes(self):
+        proc = Mock(pid=4242)
+        with patch.object(w, "resolve_wiztree_exe", return_value="WizTree64.exe"), \
+                patch.object(w, "is_elevated", return_value=False), \
+                patch.object(w.subprocess, "Popen", return_value=proc) as popen:
+            pid = w.launch_gui("D:\\")
+            self.assertEqual(pid, 4242)
+            kwargs = popen.call_args.kwargs
+            self.assertIs(kwargs["stdin"], w.subprocess.DEVNULL)
+            self.assertIs(kwargs["stdout"], w.subprocess.DEVNULL)
+            self.assertIs(kwargs["stderr"], w.subprocess.DEVNULL)
+            self.assertTrue(kwargs["close_fds"])
+            self.assertEqual(popen.call_args.args[0], ["WizTree64.exe", "D:"])
+
+
 if __name__ == "__main__":
     unittest.main()
